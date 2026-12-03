@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>ARPD Hauts-de-France – Carte des membres</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore-compat.js"></script>
+<script src="config.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font:14px/1.45 system-ui,sans-serif;color:#17233a;background:#f3f5f9;height:100dvh;display:flex;flex-direction:column}
+[hidden]{display:none!important}
+header{background:#14274e;color:#fff;padding:10px 14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+header h1{font-size:16px;margin-right:auto}
+main{flex:1;display:flex;min-height:0}
+#panneau{width:400px;display:flex;flex-direction:column;background:#fff;border-right:1px solid #d9deea;min-height:0}
+#carte{flex:1;min-height:0}
+nav{display:flex;border-bottom:1px solid #d9deea}
+nav button{flex:1;border:0;background:none;padding:11px 4px;border-radius:0;color:#59647a;border-bottom:3px solid transparent}
+nav button.actif{color:#14274e;border-bottom-color:#14274e;font-weight:700}
+.vue{overflow:auto;padding:12px;flex:1}
+input,select{width:100%;padding:8px;border:1px solid #b9c1d3;border-radius:6px;font:inherit;background:#fff}
+input[type=checkbox]{width:auto;margin-right:6px}
+input[type=range]{padding:0;border:0}
+label{display:block;margin:8px 0 3px;font-weight:600}
+label.case{font-weight:400}
+button{font:inherit;cursor:pointer;border:1px solid #b9c1d3;background:#fff;border-radius:6px;padding:6px 10px;color:#17233a}
+button.principal{background:#14274e;color:#fff;border-color:#14274e}
+button.danger{color:#b3261e;border-color:#e3b1ad}
+.ligne{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.ligne>input,.ligne>select{flex:1;min-width:110px}
+.fiche{border:1px solid #d9deea;border-radius:8px;padding:10px;margin-top:8px}
+.fiche small{display:block;color:#59647a}
+.badge{display:inline-block;border-radius:20px;padding:1px 8px;font-size:12px;font-weight:700;color:#fff}
+.libre{background:#1b7f3b}.occupe{background:#b85c00}.nonforme{background:#6b7280}.indispo{background:#b3261e}
+.legende{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.suggestions button{display:block;width:100%;text-align:left;margin-top:3px;background:#eef2fb}
+.msg{margin-top:8px;color:#b3261e;font-weight:600}
+.info{color:#59647a;margin-top:8px}
+.pin{width:26px;height:26px;border-radius:50%;border:2px solid #fff;box-shadow:0 1px 4px #0007;color:#fff;font:700 12px/22px system-ui;text-align:center}
+.pin.absent{opacity:.45;border-style:dashed;border-color:#000}
+#connexion{max-width:340px;margin:10vh auto;background:#fff;padding:22px;border-radius:12px;box-shadow:0 3px 20px #0002;width:calc(100% - 24px)}
+#demo,#horsLigne{background:#fff3c4;padding:6px 14px;font-weight:600}
+@media(max-width:760px){main{flex-direction:column-reverse}#panneau{width:100%;height:58%;border-right:0}#carte{min-height:42%}}
+</style>
+</head>
+<body>
+<header>
+  <h1>ARPD Hauts-de-France – Carte des membres</h1>
+  <span id="qui"></span>
+  <button id="btnMdp" hidden>Mot de passe</button>
+  <button id="btnSortir" hidden>Se déconnecter</button>
+</header>
+<div id="demo" hidden>Mode démonstration : membres fictifs, rien n'est enregistré. Remplissez config.js pour passer en réel.</div>
+<div id="horsLigne" hidden>Hors connexion : copie enregistrée sur cet appareil, peut-être pas à jour. Modifications impossibles.</div>
+
+<form id="connexion" hidden>
+  <h2>Connexion</h2>
+  <label for="cEmail">E-mail</label><input id="cEmail" type="email" required autocomplete="username">
+  <label for="cMdp">Mot de passe</label><input id="cMdp" type="password" required autocomplete="current-password">
+  <div class="ligne"><button class="principal">Se connecter</button></div>
+  <p class="msg" id="cMsg"></p>
+  <p class="info">Accès réservé aux personnes autorisées par un responsable.</p>
+</form>
+
+<main id="app" hidden>
+<section id="panneau">
+  <nav>
+    <button data-vue="recherche" class="actif">Disparition</button>
+    <button data-vue="liste">Membres</button>
+    <button data-vue="formulaire" id="ongletAjout">Ajouter</button>
+    <button data-vue="admin" id="ongletAdmin" hidden>Accès</button>
+  </nav>
+
+  <div class="vue" id="vue-recherche">
+    <label for="rAdresse">Lieu de la disparition (adresse ou commune)</label>
+    <input id="rAdresse" placeholder="Ex. : Arras" autocomplete="off">
+    <div class="suggestions" id="rSugg"></div>
+    <p class="info">Ou cliquez directement sur la carte.</p>
+    <label for="rayon">Rayon : <span id="rayonVal">30</span> km (à vol d'oiseau)</label>
+    <input type="range" id="rayon" min="0" max="100" step="5" value="30">
+    <label for="tri">Ordre de priorité</label>
+    <select id="tri">
+      <option value="charge">D'abord sans affaire en cours, puis le plus proche</option>
+      <option value="distance">Le plus proche d'abord</option>
+    </select>
+    <label class="case"><input type="checkbox" id="rSansAffaire">Uniquement les personnes sans affaire</label>
+    <label class="case"><input type="checkbox" id="rIndispo">Montrer aussi les indisponibles</label>
+    <div id="resultats"></div>
+  </div>
+
+  <div class="vue" id="vue-liste" hidden>
+    <div class="legende">
+      <span class="badge libre">✓ Formé, sans affaire</span>
+      <span class="badge occupe">n° Formé, affaire(s)</span>
+      <span class="badge nonforme">F Non formé</span>
+    </div>
+    <input id="fTexte" placeholder="Nom, commune, compétence…">
+    <div class="ligne">
+      <select id="fCat"><option value="">Toutes catégories</option><option value="libre">Formés sans affaire</option><option value="occupe">Formés avec affaire(s)</option><option value="nonforme">Non formés</option></select>
+      <select id="fDispo"><option value="">Dispo ou non</option><option value="oui">Disponibles</option><option value="non">Indisponibles</option></select>
+    </div>
+    <div class="ligne"><button id="btnCsv">Exporter en CSV (sauvegarde)</button><button id="btnMaj">Actualiser</button></div>
+    <p class="info" id="compte"></p>
+    <div id="liste"></div>
+  </div>
+
+  <form class="vue" id="vue-formulaire" hidden>
+    <h3 id="titreForm">Nouveau membre</h3>
+    <div class="ligne"><input id="prenom" placeholder="Prénom *" required><input id="nom" placeholder="Nom *" required></div>
+    <div class="ligne"><input id="telephone" type="tel" placeholder="Téléphone"><input id="email" type="email" placeholder="E-mail"></div>
+    <label for="adresse">Adresse * (choisissez une proposition)</label>
+    <input id="adresse" required autocomplete="off">
+    <div class="suggestions" id="aSugg"></div>
+    <p class="info" id="aOk"></p>
+    <div class="ligne"><input id="antenne" placeholder="Antenne (59, 60, BE…)"><input id="fonction" placeholder="Fonction"></div>
+    <label for="profession">Profession</label><input id="profession">
+    <label for="competences">Compétences</label><input id="competences">
+    <label for="activites">Activités qui intéressent</label><input id="activites">
+    <label class="case"><input type="checkbox" id="whatsapp">WhatsApp</label>
+    <label class="case"><input type="checkbox" id="carte_enq">Carte enquêteur</label>
+    <label class="case"><input type="checkbox" id="forme">Formation effectuée</label>
+    <label for="formation_detail">Précision sur la formation</label><input id="formation_detail" placeholder="Ex. : en attente, manque module 3">
+    <label class="case"><input type="checkbox" id="disponible" checked>Disponible</label>
+    <label for="affaires">Nombre d'affaires en cours</label>
+    <input id="affaires" type="number" min="0" value="0" disabled>
+    <label class="case"><input type="checkbox" id="accord" required>La personne accepte que ses coordonnées soient enregistrées *</label>
+    <div class="ligne"><button class="principal">Enregistrer</button><button type="button" id="btnAnnuler">Annuler</button></div>
+    <p class="msg" id="fMsg"></p>
+  </form>
+
+  <div class="vue" id="vue-admin" hidden>
+    <p class="info">Autorisez ici un e-mail, puis créez son compte (e-mail + mot de passe) dans Firebase &gt; Authentication &gt; Users.</p>
+    <form id="formAcces" class="ligne">
+      <input id="xEmail" type="email" placeholder="e-mail" required>
+      <select id="xRole"><option value="lecteur">Lecteur (voir)</option><option value="editeur">Éditeur (ajouter, supprimer)</option><option value="admin">Administrateur</option></select>
+      <button class="principal">Autoriser</button>
+    </form>
+    <div id="listeAcces"></div>
+    <h3 style="margin-top:18px">Importer des membres</h3>
+    <p class="info">Choisissez le fichier membres-a-importer.json. Les membres déjà présents (même nom et prénom) sont ignorés.</p>
+    <input type="file" id="fImport" accept=".json">
+    <div id="bilanImport" class="info"></div>
+  </div>
+</section>
+<div id="carte"></div>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const DEPTS = ["02","59","60","62","80"];
+const TEXTES = ["antenne","fonction","profession","competences","activites","formation_detail"];
+const DEMO = !CONFIG.apiKey;
+let auth, db;
+if (!DEMO){
+  firebase.initializeApp(CONFIG);
+  auth = firebase.auth();
+  db = firebase.firestore();
+  // Copie locale de la base, consultable sans réseau
+  db.enablePersistence({synchronizeTabs: true}).catch(e => console.warn("Copie hors connexion indisponible", e.code));
+}
+
+let membres = [], role = null, monEmail = "", lieu = null, adresseChoisie = null, enEdition = null;
+let carte, coucheMembres, coucheRecherche, marqueurs = {};
+const peutModifier = () => role === "admin" || role === "editeur";
+const categorie = m => !m.forme ? "nonforme" : m.affaires > 0 ? "occupe" : "libre";
+const libelle = m => !m.forme ? "Non formé" : m.affaires > 0 ? `${m.affaires} affaire(s)` : "Sans affaire";
+
+function distanceKm(a, b){
+  const r = x => x * Math.PI / 180;
+  const h = Math.sin(r(b.lat-a.lat)/2)**2 + Math.cos(r(a.lat))*Math.cos(r(b.lat))*Math.sin(r(b.lon-a.lon)/2)**2;
+  return 12742 * Math.asin(Math.sqrt(h));
+}
+
+/* ---------- Données ---------- */
+const exemple = (id,prenom,nom,adresse,departement,lat,lon,forme,disponible,affaires) =>
+  ({id,prenom,nom,adresse,departement,lat,lon,forme,disponible,affaires,telephone:"",email:"",accord_rgpd:true});
+const donneesDemo = [
+  exemple("1","Alice","Exemple","Lille (fictif)","59",50.6292,3.0573,true,true,1),
+  exemple("2","Bruno","Exemple","Arras (fictif)","62",50.2910,2.7775,true,true,0),
+  exemple("3","Chloé","Exemple","Lens (fictif)","62",50.4322,2.8333,false,true,0),
+  exemple("4","David","Exemple","Amiens (fictif)","80",49.8941,2.2958,true,true,0),
+  exemple("5","Emma","Exemple","Douai (fictif)","59",50.3714,3.0800,true,false,0),
+  exemple("6","Farid","Exemple","Beauvais (fictif)","60",49.4295,2.0807,true,true,2)
+];
+
+async function charger(){
+  if (DEMO) membres = donneesDemo;
+  else {
+    try {
+      const snap = await db.collection("membres").get();
+      membres = snap.docs.map(d => ({...d.data(), id: d.id})).sort((a,b) => a.nom.localeCompare(b.nom, "fr"));
+      $("horsLigne").hidden = !snap.metadata.fromCache;
+    } catch (e) { return alert("Chargement impossible : " + e.message); }
+  }
+  afficherTout();
+}
+// Renvoie true si l'écriture a réussi
+async function ecrire(action, m){
+  if (DEMO){
+    if (action === "ajout") donneesDemo.push({...m, id: String(Date.now())});
+    if (action === "modif") Object.assign(donneesDemo.find(x => x.id === m.id), m);
+    if (action === "suppr") donneesDemo.splice(donneesDemo.findIndex(x => x.id === m.id), 1);
+  } else {
+    if (!navigator.onLine){ alert("Pas de connexion : rien n'a été enregistré."); return false; }
+    const {id, ...champs} = m, col = db.collection("membres");
+    try {
+      if (action === "ajout") await col.add(champs);
+      else if (action === "modif") await col.doc(id).update(champs);
+      else await col.doc(id).delete();
+    } catch (e) { alert("Enregistrement refusé : " + e.message); return false; }
+  }
+  await charger();
+  return true;
+}
+
+/* ---------- Carte et listes ---------- */
+function initCarte(){
+  if (carte) return;
+  carte = L.map("carte").setView([50.05, 2.85], 8);
+  L.tileLayer("https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&STYLE=normal&TILEMATRIXSET=PM&FORMAT=image/png&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
+    {maxZoom: 18, attribution: "Plan IGN – Géoplateforme"}).addTo(carte);
+  coucheRecherche = L.layerGroup().addTo(carte);
+  coucheMembres = L.layerGroup().addTo(carte);
+  carte.on("click", e => { if (!$("vue-recherche").hidden) definirLieu({lat:e.latlng.lat, lon:e.latlng.lng, label:"Point choisi sur la carte"}); });
+}
+function fiche(m, km){
+  const tel = m.telephone ? `<a href="tel:${esc(m.telephone.replace(/[^\d+]/g,""))}">${esc(m.telephone)}</a>` : "";
+  const mail = m.email ? `<a href="mailto:${esc(m.email)}">${esc(m.email)}</a>` : "";
+  const boutons = !peutModifier() ? "" :
+    (m.forme ? `<button data-a="plus" title="Attribuer une affaire">+ affaire</button>` : "") +
+    (m.affaires > 0 ? `<button data-a="moins" title="Clôturer une affaire">− affaire</button>` : "") +
+    `<button data-a="dispo">${m.disponible ? "Indisponible" : "Disponible"}</button><button data-a="modif">Modifier</button><button data-a="suppr" class="danger">Supprimer</button>`;
+  return `<div class="fiche" data-id="${esc(m.id)}">
+    <b>${esc(m.prenom)} ${esc(m.nom)}</b> ${km === undefined ? "" : `— <b>${km.toFixed(1)} km</b>`}<br>
+    <span class="badge ${categorie(m)}">${libelle(m)}</span> ${m.disponible ? "" : '<span class="badge indispo">Indisponible</span>'}
+    <small>${esc(m.adresse)}${m.position_approx ? " — <b>position approximative, à vérifier</b>" : ""}</small>
+    <small>${esc([m.antenne && "Antenne " + m.antenne, m.fonction, !m.forme && m.formation_detail, m.carte && "Carte enquêteur", m.whatsapp && "WhatsApp"].filter(Boolean).join(" · "))}</small>
+    ${m.competences || m.profession || m.activites ? `<details><summary>Profil</summary><small>${esc(m.profession)}</small><small>${esc(m.competences)}</small><small>${esc(m.activites)}</small></details>` : ""}<small>${[tel, mail].filter(Boolean).join(" · ")}</small>
+    <div class="ligne"><button data-a="voir">Voir sur la carte</button>${boutons}</div></div>`;
+}
+function afficherMarqueurs(){
+  coucheMembres.clearLayers(); marqueurs = {};
+  membres.forEach(m => {
+    const c = categorie(m);
+    const icone = L.divIcon({className:"", iconSize:[26,26], iconAnchor:[13,13],
+      html:`<div class="pin ${c} ${m.disponible ? "" : "absent"}">${c === "libre" ? "✓" : c === "occupe" ? Number(m.affaires) : "F"}</div>`});
+    marqueurs[m.id] = L.marker([m.lat, m.lon], {icon:icone, title:`${m.prenom} ${m.nom}`}).addTo(coucheMembres)
+      .bindPopup(`<b>${esc(m.prenom)} ${esc(m.nom)}</b><br>${libelle(m)}${m.disponible ? "" : " · indisponible"}<br>${esc(m.telephone)}`);
+  });
+}
+function afficherListe(){
+  const t = $("fTexte").value.toLowerCase(), c = $("fCat").value, d = $("fDispo").value;
+  const f = membres.filter(m => (!t || `${m.prenom} ${m.nom} ${m.adresse} ${m.antenne||""} ${m.fonction||""} ${m.competences||""} ${m.profession||""}`.toLowerCase().includes(t))
+    && (!c || categorie(m) === c) && (!d || m.disponible === (d === "oui")));
+  $("compte").textContent = `${f.length} membre(s) sur ${membres.length}`;
+  $("liste").innerHTML = f.map(m => fiche(m)).join("");
+}
+function chercher(){
+  coucheRecherche.clearLayers();
+  $("rayonVal").textContent = $("rayon").value;
+  if (!lieu){ $("resultats").innerHTML = ""; return; }
+  const rayon = Number($("rayon").value);
+  L.circle([lieu.lat, lieu.lon], {radius: rayon*1000, color:"#b3261e", weight:2, fillOpacity:.05}).addTo(coucheRecherche);
+  L.circleMarker([lieu.lat, lieu.lon], {radius:9, color:"#fff", weight:3, fillColor:"#b3261e", fillOpacity:1}).addTo(coucheRecherche).bindTooltip("Disparition");
+  const avecKm = membres.map(m => ({m, km: distanceKm(lieu, m)}));
+  const dans = avecKm.filter(x => x.km <= rayon);
+  const ok = dans.filter(x => x.m.forme && ($("rIndispo").checked || x.m.disponible) && (!$("rSansAffaire").checked || x.m.affaires === 0));
+  const tri = $("tri").value;
+  ok.sort((a,b) => (b.m.disponible - a.m.disponible) || (tri === "charge" ? a.m.affaires - b.m.affaires : 0) || a.km - b.km);
+  let html = `<p class="info"><b>${esc(lieu.label)}</b><br>${ok.length} personne(s) proposée(s). Dans le rayon : ${dans.filter(x => !x.m.forme).length} non formé(s) (exclus), ${dans.filter(x => x.m.forme && !x.m.disponible).length} formé(s) indisponible(s).</p>`;
+  if (!ok.length){
+    const proche = avecKm.filter(x => x.m.forme && x.m.disponible).sort((a,b) => a.km - b.km)[0];
+    html += `<p class="msg">Personne ne correspond dans ce rayon.</p>` + (proche ? `<p class="info">Formé disponible le plus proche :</p>${fiche(proche.m, proche.km)}` : "");
+  }
+  $("resultats").innerHTML = html + ok.map(x => fiche(x.m, x.km)).join("");
+}
+function afficherTout(){ afficherMarqueurs(); afficherListe(); chercher(); }
+function definirLieu(l){ lieu = l; $("rSugg").innerHTML = ""; chercher(); cadrer(); }
+function cadrer(){ if (lieu) carte.fitBounds(L.latLng(lieu.lat, lieu.lon).toBounds(Math.max(Number($("rayon").value), 5) * 2000)); }
+
+/* ---------- Adresses (géocodage IGN) ---------- */
+// Adresses belges (service Photon / OpenStreetMap)
+async function geoBelgique(q){
+  const rep = await fetch("https://photon.komoot.io/api/?limit=5&lat=50.6&lon=4.2&q=" + encodeURIComponent(q));
+  if (!rep.ok) throw new Error(rep.status);
+  return (await rep.json()).features.filter(f => f.properties.countrycode === "BE");
+}
+function autocompletion(champ, zone, choisir, invalider, avecBelgique){
+  let minuterie, numero = 0;
+  $(champ).addEventListener("input", () => {
+    invalider(); clearTimeout(minuterie);
+    const q = $(champ).value.trim(), n = ++numero;
+    if (q.length < 3){ $(zone).innerHTML = ""; return; }
+    minuterie = setTimeout(async () => {
+      try {
+        // Code postal à 4 chiffres ou mot « Belgique » : recherche en Belgique
+        if (avecBelgique && (/belgi/i.test(q) || /(^|[ ,-])[1-9]\d{3}($|[ ,])/.test(q))){
+          const be = await geoBelgique(q.replace(/belgique/i, ""));
+          if (n !== numero) return;
+          $(zone).innerHTML = be.length ? "" : '<p class="info">Aucune adresse trouvée en Belgique.</p>';
+          be.forEach(f => {
+            const b = document.createElement("button"), p = f.properties;
+            b.type = "button";
+            b.textContent = [p.name, p.housenumber, p.street, p.postcode, p.city, "Belgique"].filter(Boolean).join(" ");
+            b.onclick = () => { $(champ).value = b.textContent; $(zone).innerHTML = "";
+              choisir({label: b.textContent, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], departement: "BE"}); };
+            $(zone).appendChild(b);
+          });
+          return;
+        }
+        const rep = await fetch("https://data.geopf.fr/geocodage/search?limit=15&lat=50.0&lon=2.8&q=" + encodeURIComponent(q));
+        if (!rep.ok) throw new Error(rep.status);
+        const json = await rep.json();
+        if (n !== numero) return;
+        const res = json.features.filter(f => DEPTS.includes(String(f.properties.citycode).slice(0,2))).slice(0,5);
+        $(zone).innerHTML = res.length ? "" : '<p class="info">Aucune adresse trouvée dans les Hauts-de-France.</p>';
+        res.forEach(f => {
+          const b = document.createElement("button"), p = f.properties;
+          b.type = "button";
+          b.textContent = `${p.label} (${p.postcode || p.citycode})`;
+          b.onclick = () => { $(champ).value = b.textContent; $(zone).innerHTML = "";
+            choisir({label: b.textContent, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], departement: p.citycode.slice(0,2)}); };
+          $(zone).appendChild(b);
+        });
+      } catch { $(zone).innerHTML = '<p class="msg">Service d\'adresses indisponible, réessayez.</p>'; }
+    }, 300);
+  });
+}
+
+/* ---------- Formulaire ---------- */
+function ouvrir(vue){
+  document.querySelectorAll(".vue").forEach(v => v.hidden = v.id !== "vue-" + vue);
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("actif", b.dataset.vue === vue));
+  if (vue === "admin") chargerAcces();
+}
+function viderForm(){
+  enEdition = null; adresseChoisie = null;
+  $("vue-formulaire").reset(); $("affaires").disabled = true;
+  $("titreForm").textContent = "Nouveau membre"; $("aSugg").innerHTML = ""; $("aOk").textContent = ""; $("fMsg").textContent = "";
+}
+function editer(m){
+  viderForm(); enEdition = m;
+  ["prenom","nom","telephone","email","adresse","affaires",...TEXTES].forEach(k => $(k).value = m[k] ?? "");
+  $("whatsapp").checked = !!m.whatsapp; $("carte_enq").checked = !!m.carte;
+  $("forme").checked = m.forme; $("disponible").checked = m.disponible; $("accord").checked = true; $("affaires").disabled = !m.forme;
+  adresseChoisie = {label:m.adresse, lat:m.lat, lon:m.lon, departement:m.departement, approx:m.position_approx};
+  $("titreForm").textContent = "Modifier la fiche"; ouvrir("formulaire");
+}
+$("forme").onchange = () => { $("affaires").disabled = !$("forme").checked; if (!$("forme").checked) $("affaires").value = 0; };
+$("vue-formulaire").onsubmit = async e => {
+  e.preventDefault();
+  if (!adresseChoisie){ $("fMsg").textContent = "Choisissez l'adresse dans les propositions."; return; }
+  const m = {prenom:$("prenom").value.trim(), nom:$("nom").value.trim(), telephone:$("telephone").value.trim(), email:$("email").value.trim(),
+    adresse:adresseChoisie.label, departement:adresseChoisie.departement, lat:adresseChoisie.lat, lon:adresseChoisie.lon,
+    forme:$("forme").checked, disponible:$("disponible").checked, affaires: $("forme").checked ? Math.max(0, parseInt($("affaires").value) || 0) : 0, accord_rgpd:$("accord").checked, whatsapp:$("whatsapp").checked, carte:$("carte_enq").checked, position_approx: adresseChoisie.approx === true};
+  TEXTES.forEach(k => m[k] = $(k).value.trim());
+  if (enEdition) m.id = enEdition.id;
+  if (await ecrire(enEdition ? "modif" : "ajout", m)){ viderForm(); ouvrir("liste"); }
+};
+$("btnAnnuler").onclick = () => { viderForm(); ouvrir("liste"); };
+
+/* ---------- Actions sur les fiches ---------- */
+$("panneau").addEventListener("click", async e => {
+  const bouton = e.target.closest("button[data-a]"); if (!bouton) return;
+  const m = membres.find(x => x.id === bouton.closest(".fiche").dataset.id); if (!m) return;
+  const a = bouton.dataset.a;
+  if (a === "voir"){ carte.setView([m.lat, m.lon], 12); marqueurs[m.id].openPopup(); return; }
+  if (a === "modif") return editer(m);
+  if (a === "suppr"){ if (confirm(`Supprimer définitivement ${m.prenom} ${m.nom} ?`)) await ecrire("suppr", m); return; }
+  if (a === "plus" && !confirm(`Attribuer une affaire à ${m.prenom} ${m.nom} ?`)) return;
+  bouton.disabled = true;
+  const changement = a === "dispo" ? {disponible: !m.disponible} : {affaires: m.affaires + (a === "plus" ? 1 : -1)};
+  await ecrire("modif", {...m, ...changement});
+});
+
+/* ---------- Export ---------- */
+$("btnCsv").onclick = () => {
+  const cols = ["prenom","nom","telephone","email","adresse","departement","lat","lon","forme","disponible","affaires","whatsapp","carte",...TEXTES];
+  const cel = v => { let s = String(v ?? ""); if (/^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g,'""')}"`; };
+  const csv = "﻿" + [cols.join(";"), ...membres.map(m => cols.map(k => cel(m[k])).join(";"))].join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], {type:"text/csv"})); a.download = "membres_arpd.csv"; a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+/* ---------- Import (admin) ---------- */
+// Renvoie la position d'une adresse ; approx = true si seule la commune est sûre
+async function localiser(m){
+  const brut = m.adresse_saisie.replace(/\+\s*BE/i, "").trim();
+  const complet = brut.toLowerCase().includes(m.ville.toLowerCase()) || m.ville === "Belgique" ? brut : `${brut} ${m.ville}`;
+  if (/BE/.test(m.antenne) && !/\b(59|60|62|80|02)\s?\d{3}\b/.test(brut)){
+    let f = (await geoBelgique(complet))[0], approx = false;
+    if (!f){ approx = true; const cp = brut.match(/\b[1-9]\d{3}\b/); f = (await geoBelgique(`${cp ? cp[0] : ""} ${m.ville === "Belgique" ? "" : m.ville}`.trim()))[0]; }
+    if (!f) return null;
+    if (!f.properties.housenumber) approx = true;
+    return {lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], departement: "BE", position_approx: approx};
+  }
+  const cp = (brut.match(/\b\d{2}\s?\d{3}\b/) || [""])[0].replace(/\s/, "");
+  const ign = async q => {
+    const r = await fetch("https://data.geopf.fr/geocodage/search?limit=5&q=" + encodeURIComponent(q));
+    if (!r.ok) throw new Error(r.status);
+    return (await r.json()).features.find(f => {
+      const c = String(f.properties.citycode).slice(0, 2);
+      return DEPTS.includes(c) && (!cp || f.properties.postcode?.slice(0, 2) === cp.slice(0, 2));
+    });
+  };
+  let f = await ign(complet), approx = false;
+  if (!f || f.properties.score < 0.5){ approx = true; f = await ign(`${cp} ${m.ville}`.trim()) || f; }
+  if (!f) return null;
+  if (!["housenumber"].includes(f.properties.type)) approx = true;
+  return {lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0], departement: f.properties.citycode.slice(0, 2), position_approx: approx};
+}
+$("fImport").onchange = async e => {
+  const fichier = e.target.files[0]; if (!fichier) return;
+  e.target.value = "";
+  let liste;
+  try { liste = JSON.parse(await fichier.text()); if (!Array.isArray(liste)) throw 0; }
+  catch { return alert("Fichier illisible."); }
+  if (!confirm(`Importer ${liste.length} membres ?\nEn validant, vous confirmez qu'ils ont été informés et acceptent que leurs coordonnées soient enregistrées.`)) return;
+  await charger();
+  const cle = m => `${m.nom}|${m.prenom}`.toLowerCase();
+  const existants = new Set(membres.map(cle)), echecs = [], aVerifier = [];
+  let ajoutes = 0, ignores = 0;
+  for (const [i, x] of liste.entries()){
+    $("bilanImport").textContent = `Import ${i + 1} / ${liste.length}…`;
+    if (existants.has(cle(x))){ ignores++; continue; }
+    const nomComplet = `${x.prenom} ${x.nom}`;
+    try {
+      const pos = await localiser(x);
+      if (!pos){ echecs.push(`${nomComplet} (adresse introuvable)`); continue; }
+      const {adresse_saisie, ville, ...champs} = x;
+      const m = {...champs, ...pos, adresse: adresse_saisie, accord_rgpd: true};
+      if (DEMO) donneesDemo.push({...m, id: "imp" + i}); else await db.collection("membres").add(m);
+      existants.add(cle(x)); ajoutes++;
+      if (pos.position_approx) aVerifier.push(nomComplet);
+    } catch (err) { echecs.push(`${nomComplet} (${err.message})`); }
+  }
+  await charger();
+  $("bilanImport").innerHTML = `<b>${ajoutes} ajouté(s), ${ignores} déjà présent(s), ${echecs.length} échec(s).</b>`
+    + (aVerifier.length ? `<br>Position approximative à vérifier : ${esc(aVerifier.join(", "))}` : "")
+    + (echecs.length ? `<br>Non importés : ${esc(echecs.join(", "))}` : "");
+};
+
+/* ---------- Gestion des accès (admin) ---------- */
+async function chargerAcces(){
+  if (DEMO){ $("listeAcces").innerHTML = '<p class="info">Disponible une fois Firebase configuré.</p>'; return; }
+  try {
+    const snap = await db.collection("acces").get();
+    $("listeAcces").innerHTML = snap.docs.map(d => `<div class="fiche"><b>${esc(d.id)}</b><small>${esc(d.data().role)}</small>
+      ${d.id === monEmail ? "" : `<div class="ligne"><button class="danger" data-email="${esc(d.id)}">Retirer l'accès</button></div>`}</div>`).join("");
+  } catch (e) { alert(e.message); }
+}
+$("formAcces").onsubmit = async e => {
+  e.preventDefault(); if (DEMO) return;
+  if (!navigator.onLine) return alert("Pas de connexion.");
+  try { await db.collection("acces").doc($("xEmail").value.trim().toLowerCase()).set({role: $("xRole").value}); $("xEmail").value = ""; }
+  catch (err) { alert("Refusé : " + err.message); }
+  chargerAcces();
+};
+$("listeAcces").onclick = async e => {
+  const email = e.target.dataset.email;
+  if (!email || !navigator.onLine || !confirm(`Retirer l'accès de ${email} ?`)) return;
+  try { await db.collection("acces").doc(email).delete(); } catch (err) { alert(err.message); }
+  chargerAcces();
+};
+
+/* ---------- Connexion ---------- */
+// Efface la copie locale (déconnexion ou accès retiré)
+async function sortir(){
+  await auth.signOut();
+  try { await db.terminate(); await db.clearPersistence(); } catch (e) { console.warn(e); }
+  location.reload();
+}
+async function entrer(utilisateur){
+  if (DEMO) role = "admin";
+  else {
+    if (!utilisateur){ $("connexion").hidden = false; $("app").hidden = true; return; }
+    monEmail = utilisateur.email.toLowerCase();
+    let doc;
+    try { doc = await db.collection("acces").doc(monEmail).get(); }
+    catch (e) { $("connexion").hidden = false; $("cMsg").textContent = "Vérification impossible : " + e.message; return; }
+    if (!doc.exists){ alert("Ce compte n'est pas autorisé."); return sortir(); }
+    role = doc.data().role;
+  }
+  $("connexion").hidden = true; $("app").hidden = false;
+  const partage = monEmail.endsWith("@arpd.local");   // compte ouvert par lien d'accès
+  $("demo").hidden = !DEMO; $("btnSortir").hidden = $("btnMdp").hidden = DEMO || partage;
+  $("qui").textContent = DEMO ? "" : partage ? "" : `${monEmail} (${role})`;
+  $("ongletAjout").hidden = !peutModifier(); $("ongletAdmin").hidden = role !== "admin";
+  initCarte(); await charger();
+}
+$("connexion").onsubmit = async e => {
+  e.preventDefault(); $("cMsg").textContent = "";
+  try { await auth.signInWithEmailAndPassword($("cEmail").value.trim(), $("cMdp").value); $("cMdp").value = ""; }
+  catch { $("cMsg").textContent = "Connexion refusée : vérifiez l'e-mail, le mot de passe et le réseau."; }
+};
+$("btnSortir").onclick = () => { if (confirm("Se déconnecter ? La copie hors connexion de cet appareil sera effacée.")) sortir(); };
+$("btnMdp").onclick = async () => {
+  const mdp = prompt("Nouveau mot de passe (8 caractères minimum) :");
+  if (!mdp) return;
+  if (mdp.length < 8) return alert("Trop court.");
+  try { await auth.currentUser.updatePassword(mdp); alert("Mot de passe modifié."); }
+  catch (e) { alert(e.code === "auth/requires-recent-login" ? "Déconnectez-vous, reconnectez-vous, puis recommencez." : "Échec : " + e.message); }
+};
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => { if (b.dataset.vue === "formulaire") viderForm(); ouvrir(b.dataset.vue); });
+$("rayon").addEventListener("change", cadrer);
+["rayon","tri","rSansAffaire","rIndispo"].forEach(id => $(id).addEventListener("input", chercher));
+["fTexte","fCat","fDispo"].forEach(id => $(id).addEventListener("input", afficherListe));
+$("btnMaj").onclick = charger;
+// Les changements faits par les autres apparaissent au retour sur l'onglet
+document.addEventListener("visibilitychange", () => { if (!document.hidden && role) charger(); });
+autocompletion("rAdresse", "rSugg", definirLieu, () => {});
+autocompletion("adresse", "aSugg", l => { adresseChoisie = l; $("aOk").textContent = "✓ Adresse localisée"; }, () => { adresseChoisie = null; $("aOk").textContent = ""; }, true);
+window.addEventListener("offline", () => { if (!DEMO) $("horsLigne").hidden = false; });
+window.addEventListener("online", () => { if (role) charger(); });
+if ("serviceWorker" in navigator && location.protocol.startsWith("http")) navigator.serviceWorker.register("sw.js");
+// Lien d'accès : .../#acces=editeur&cle=XXXX  → connexion sans rien taper
+async function demarrer(){
+  if (DEMO) return entrer();
+  const p = new URLSearchParams(location.hash.slice(1));
+  const acces = p.get("acces"), cle = p.get("cle");
+  if (acces && cle){
+    try { await auth.signInWithEmailAndPassword(acces + "@arpd.local", cle); }
+    catch { $("cMsg").textContent = "Ce lien d'accès n'est plus valable, ou le réseau est absent."; }
+  }
+  auth.onAuthStateChanged(entrer);
+}
+window.addEventListener("hashchange", () => { if (location.hash.includes("cle=")) location.reload(); });
+demarrer();
+</script>
+</body>
+</html>
